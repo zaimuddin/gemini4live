@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini 4 Live — Sesi Suara Bebas Sekatan</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>body { font-family: 'Plus Jakarta Sans', sans-serif; }</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex items-center justify-center p-4">
+
+  <div class="w-full max-w-lg bg-slate-800 border border-slate-700 rounded-2xl p-6 space-y-5 shadow-xl">
+    <div class="flex items-center justify-between border-b border-slate-700 pb-4">
+      <div>
+        <h1 class="text-lg font-bold text-white">Sesi Suara Gemini 4 Live</h1>
+        <p id="infoTopik" class="text-xs text-slate-400 mt-0.5">Menghubungkan ke halaman utama...</p>
+      </div>
+      <span id="statusBadge" class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-300">
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+        Menunggu
+      </span>
+    </div>
+
+    <div class="bg-slate-950/70 border border-slate-700/80 rounded-xl p-4 min-h-[140px] flex flex-col justify-between">
+      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Transkripsi Semasa</div>
+      <p id="sariKata" class="text-sm text-emerald-300 leading-relaxed my-2">
+        Sedia memulakan perbualan...
+      </p>
+      <div id="bilanganGiliran" class="text-[11px] text-slate-500">0 pertukaran dialog direkodkan</div>
+    </div>
+
+    <div class="flex items-center justify-end gap-3 pt-1">
+      <button id="btnTamatHantar" onclick="tamatDanHantarLog()" disabled
+        class="w-full bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold py-3 px-5 rounded-xl text-sm transition cursor-pointer">
+        Tamat Perbualan & Hantar Log ke GAS
+      </button>
+    </div>
+  </div>
+
+  <script>
+    const MODEL_LIVE = 'models/gemini-4-live';
+    const HUJUNG_WS = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+    let soketWeb = null;
+    let konteksAudioInput = null;
+    let konteksAudioOutput = null;
+    let aliranMikrofon = null;
+    let pemprosesAudio = null;
+    let masaMainSeterusnya = 0;
+    let sumberAudioAktif = [];
+
+    let namaPengguna = 'Cikgu';
+    let topikPerbualan = 'Penyediaan RPH';
+    let masaMula = '';
+    let senaraiTranskrip = [];
+    let penimbalPengguna = '';
+    let penimbalGemini = '';
+
+    // Beritahu tetingkap GAS induk bahawa halaman ini sudah bersedia menerima kunci API & parameter
+    window.addEventListener('load', () => {
+      if (window.opener) {
+        window.opener.postMessage({ jenis: 'GEMINI_LIVE_SEDIA' }, '*');
+      } else {
+        document.getElementById('infoTopik').textContent = 'Ralat: Halaman ini perlu dibuka dari Web App GAS.';
+      }
+    });
+
+    window.addEventListener('message', (peristiwa) => {
+      const data = peristiwa.data;
+      if (!data || data.jenis !== 'MULA_SESI_LIVE') return;
+
+      namaPengguna = data.nama || 'Cikgu';
+      topikPerbualan = data.topik || 'Penyediaan RPH';
+      document.getElementById('infoTopik').textContent = `${namaPengguna} • ${topikPerbualan}`;
+
+      mulakanSesi(data.kunciApi);
+    });
+
+    async function mulakanSesi(kunciApi) {
+      try {
+        konteksAudioInput = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+        konteksAudioOutput = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+        aliranMikrofon = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+        masaMula = new Date().toLocaleTimeString('ms-MY', { hour: '2-digit', minute: '2-digit' });
+        soketWeb = new WebSocket(`${HUJUNG_WS}?key=${encodeURIComponent(kunciApi)}`);
+
+        soketWeb.onopen = () => {
+          const arahanSistem = `Anda ialah pembantu pedagogi KSSM yang mesra di Malaysia. Pengguna ialah ${namaPengguna}. ` +
+            `Topik perbualan: "${topikPerbualan}". Gunakan Bahasa Melayu yang sopan, sentiasa panggil pengguna dengan nama "${namaPengguna}", ` +
+            `dan mulakan dengan menegur ${namaPengguna} secara mesra.`;
+
+          soketWeb.send(JSON.stringify({
+            setup: {
+              model: MODEL_LIVE,
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
+              },
+              systemInstruction: { parts: [{ text: arahanSistem }] },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {}
+            }
+          }));
+        };
+
+        soketWeb.onmessage = async (peristiwa) => {
+          const teksMentah = peristiwa.data instanceof Blob ? await peristiwa.data.text() : peristiwa.data;
+          const data = JSON.parse(teksMentah);
+
+          if (data.setupComplete) {
+            const badge = document.getElementById('statusBadge');
+            badge.className = 'inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-300';
+            badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Mikrofon Aktif';
+            document.getElementById('btnTamatHantar').disabled = false;
+
+            soketWeb.send(JSON.stringify({
+              clientContent: {
+                turns: [{
+                  role: 'user',
+                  parts: [{ text: `Assalamualaikum. Saya ${namaPengguna}. Sila sapa saya dengan nama saya dan mulakan perbualan mengenai ${topikPerbualan}.` }]
+                }],
+                turnComplete: true
+              }
+            }));
+
+            strimMikrofon();
+            return;
+          }
+
+          if (data.serverContent) {
+            const sc = data.serverContent;
+            if (sc.interrupted) {
+              hentikanAudio();
+              simpanGemini();
+            }
+            if (sc.inputTranscription && sc.inputTranscription.text) {
+              simpanGemini();
+              penimbalPengguna += sc.inputTranscription.text;
+              document.getElementById('sariKata').textContent = `${namaPengguna}: ${penimbalPengguna}`;
+            }
+            if (sc.outputTranscription && sc.outputTranscription.text) {
+              simpanPengguna();
+              penimbalGemini += sc.outputTranscription.text;
+              document.getElementById('sariKata').textContent = `Gemini Live: ${penimbalGemini}`;
+            }
+            if (sc.modelTurn && sc.modelTurn.parts) {
+              for (const p of sc.modelTurn.parts) {
+                if (p.inlineData && p.inlineData.mimeType && p.inlineData.mimeType.startsWith('audio/pcm')) {
+                  mainkanPcm24k(p.inlineData.data);
+                }
+              }
+            }
+            if (sc.turnComplete) {
+              simpanGemini();
+            }
+          }
+        };
+      } catch (err) {
+        document.getElementById('sariKata').textContent = `Ralat mikrofon: ${err.message}`;
+      }
+    }
+
+    function strimMikrofon() {
+      const sumber = konteksAudioInput.createMediaStreamSource(aliranMikrofon);
+      pemprosesAudio = konteksAudioInput.createScriptProcessor(4096, 1, 1);
+      pemprosesAudio.onaudioprocess = (e) => {
+        if (!soketWeb || soketWeb.readyState !== WebSocket.OPEN) return;
+        const f32 = e.inputBuffer.getChannelData(0);
+        const pcm16 = tukarKePcm16kHz(f32, konteksAudioInput.sampleRate);
+        soketWeb.send(JSON.stringify({
+          realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: bufferKeBase64(pcm16.buffer) } }
+        }));
+      };
+      sumber.connect(pemprosesAudio);
+      pemprosesAudio.connect(konteksAudioInput.destination);
+    }
+
+    function simpanPengguna() {
+      if (penimbalPengguna.trim()) {
+        senaraiTranskrip.push(`[${namaPengguna}]: ${penimbalPengguna.trim()}`);
+        kemasKiniKaunter();
+      }
+      penimbalPengguna = '';
+    }
+
+    function simpanGemini() {
+      if (penimbalGemini.trim()) {
+        senaraiTranskrip.push(`[Gemini Live]: ${penimbalGemini.trim()}`);
+        kemasKiniKaunter();
+      }
+      penimbalGemini = '';
+    }
+
+    function kemasKiniKaunter() {
+      document.getElementById('bilanganGiliran').textContent = `${senaraiTranskrip.length} pertukaran dialog direkodkan`;
+    }
+
+    function tamatDanHantarLog() {
+      if (pemprosesAudio) pemprosesAudio.disconnect();
+      if (aliranMikrofon) aliranMikrofon.getTracks().forEach(t => t.stop());
+      hentikanAudio();
+      if (soketWeb && soketWeb.readyState === WebSocket.OPEN) soketWeb.close(1000, 'Selesai');
+
+      simpanPengguna();
+      simpanGemini();
+
+      if (window.opener) {
+        window.opener.postMessage({
+          jenis: 'LOG_PERBUALAN_SELESAI',
+          nama: namaPengguna,
+          topik: topikPerbualan,
+          masaMula: masaMula,
+          rekodTranskrip: senaraiTranskrip
+        }, '*');
+      }
+      window.close();
+    }
+
+    function tukarKePcm16kHz(f32, kadarAsal) {
+      const nisbah = kadarAsal / 16000;
+      const len = Math.round(f32.length / nisbah);
+      const pcm16 = new Int16Array(len);
+      for (let i = 0; i < len; i++) {
+        const s = Math.max(-1, Math.min(1, f32[Math.min(Math.floor(i * nisbah), f32.length - 1)]));
+        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      }
+      return pcm16;
+    }
+
+    function bufferKeBase64(buf) {
+      const b = new Uint8Array(buf);
+      let s = '';
+      for (let i = 0; i < b.byteLength; i++) s += String.fromCharCode(b[i]);
+      return btoa(s);
+    }
+
+    function mainkanPcm24k(b64) {
+      if (!konteksAudioOutput) return;
+      const bin = atob(b64);
+      const bait = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bait[i] = bin.charCodeAt(i);
+      const int16 = new Int16Array(bait.buffer);
+      const f32 = new Float32Array(int16.length);
+      for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768.0;
+
+      const buf = konteksAudioOutput.createBuffer(1, f32.length, 24000);
+      buf.getChannelData(0).set(f32);
+      const src = konteksAudioOutput.createBufferSource();
+      src.buffer = buf;
+      src.connect(konteksAudioOutput.destination);
+
+      const kini = konteksAudioOutput.currentTime;
+      if (masaMainSeterusnya < kini) masaMainSeterusnya = kini;
+      src.start(masaMainSeterusnya);
+      masaMainSeterusnya += buf.duration;
+      sumberAudioAktif.push(src);
+      src.onended = () => { sumberAudioAktif = sumberAudioAktif.filter(x => x !== src); };
+    }
+
+    function hentikanAudio() {
+      sumberAudioAktif.forEach(s => { try { s.stop(); } catch (e) {} });
+      sumberAudioAktif = [];
+      masaMainSeterusnya = 0;
+    }
+  </script>
+</body>
+</html>
